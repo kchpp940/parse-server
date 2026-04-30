@@ -5,9 +5,6 @@ import auth from './Auth';
 import Config from './Config';
 import ClientSDK from './ClientSDK';
 import defaultLogger from './logger';
-import rest from './rest';
-import MongoStorageAdapter from './Adapters/Storage/Mongo/MongoStorageAdapter';
-import PostgresStorageAdapter from './Adapters/Storage/Postgres/PostgresStorageAdapter';
 import rateLimit from 'express-rate-limit';
 import { RateLimitOptions } from './Options/Definitions';
 import { pathToRegexp } from 'path-to-regexp';
@@ -15,6 +12,9 @@ import RedisStore from 'rate-limit-redis';
 import { createClient } from 'redis';
 import { BlockList, isIPv4 } from 'net';
 import { createSanitizedHttpError, createSanitizedError } from './Error';
+import { promiseEnsureIdempotency as idempotencyMiddleware } from './Idempotency';
+
+export { idempotencyMiddleware as promiseEnsureIdempotency };
 
 export const DEFAULT_ALLOWED_HEADERS =
   'X-Parse-Master-Key, X-Parse-REST-API-Key, X-Parse-Javascript-Key, X-Parse-Application-Id, X-Parse-Client-Version, X-Parse-Session-Token, X-Requested-With, X-Parse-Revocable-Session, X-Parse-Request-Id, Content-Type, Pragma, Cache-Control';
@@ -747,60 +747,6 @@ export const addRateLimit = (route, config, cloud) => {
   });
   Config.put(config);
 };
-
-/**
- * Deduplicates a request to ensure idempotency. Duplicates are determined by the request ID
- * in the request header. If a request has no request ID, it is executed anyway.
- * @param {*} req The request to evaluate.
- * @returns Promise<{}>
- */
-export function promiseEnsureIdempotency(req) {
-  // Enable feature only for MongoDB
-  if (
-    !(
-      req.config.database.adapter instanceof MongoStorageAdapter ||
-      req.config.database.adapter instanceof PostgresStorageAdapter
-    )
-  ) {
-    return Promise.resolve();
-  }
-  // Get parameters
-  const config = req.config;
-  const requestId = ((req || {}).headers || {})['x-parse-request-id'];
-  const { paths, ttl } = config.idempotencyOptions;
-  if (!requestId || !config.idempotencyOptions) {
-    return Promise.resolve();
-  }
-  // Request path may contain trailing slashes, depending on the original request, so remove
-  // leading and trailing slashes to make it easier to specify paths in the configuration
-  const reqPath = req.path.replace(/^\/|\/$/, '');
-  // Determine whether idempotency is enabled for current request path
-  let match = false;
-  for (const path of paths) {
-    // Assume one wants a path to always match from the beginning to prevent any mistakes
-    const regex = new RegExp(path.charAt(0) === '^' ? path : '^' + path);
-    if (reqPath.match(regex)) {
-      match = true;
-      break;
-    }
-  }
-  if (!match) {
-    return Promise.resolve();
-  }
-  // Try to store request
-  const expiryDate = new Date(new Date().setSeconds(new Date().getSeconds() + ttl));
-  return rest
-    .create(config, auth.master(config), '_Idempotency', {
-      reqId: requestId,
-      expire: Parse._encode(expiryDate),
-    })
-    .catch(e => {
-      if (e.code == Parse.Error.DUPLICATE_VALUE) {
-        throw new Parse.Error(Parse.Error.DUPLICATE_REQUEST, 'Duplicate request');
-      }
-      throw e;
-    });
-}
 
 function invalidRequest(req, res) {
   res.status(403);
