@@ -748,46 +748,89 @@ export const addRateLimit = (route, config, cloud) => {
   Config.put(config);
 };
 
-/**
- * Deduplicates a request to ensure idempotency. Duplicates are determined by the request ID
- * in the request header. If a request has no request ID, it is executed anyway.
- * @param {*} req The request to evaluate.
- * @returns Promise<{}>
- */
-export function promiseEnsureIdempotency(req) {
-  // Enable feature only for MongoDB
+function computeBodyHash(body) {
+  if (body === undefined || body === null) {
+    return '';
+  }
+  try {
+    return require('crypto')
+      .createHash('sha256')
+      .update(JSON.stringify(body))
+      .digest('hex');
+  } catch {
+    return '';
+  }
+}
+
+function shouldApplyIdempotency(req) {
   if (
     !(
       req.config.database.adapter instanceof MongoStorageAdapter ||
       req.config.database.adapter instanceof PostgresStorageAdapter
     )
   ) {
-    return Promise.resolve();
+    return false;
   }
-  // Get parameters
-  const config = req.config;
   const requestId = ((req || {}).headers || {})['x-parse-request-id'];
-  const { paths, ttl } = config.idempotencyOptions;
-  if (!requestId || !config.idempotencyOptions) {
-    return Promise.resolve();
+  if (!requestId || !req.config.idempotencyOptions) {
+    return false;
   }
-  // Request path may contain trailing slashes, depending on the original request, so remove
-  // leading and trailing slashes to make it easier to specify paths in the configuration
+  const { paths } = req.config.idempotencyOptions;
   const reqPath = req.path.replace(/^\/|\/$/, '');
-  // Determine whether idempotency is enabled for current request path
-  let match = false;
   for (const path of paths) {
-    // Assume one wants a path to always match from the beginning to prevent any mistakes
     const regex = new RegExp(path.charAt(0) === '^' ? path : '^' + path);
     if (reqPath.match(regex)) {
-      match = true;
-      break;
+      return true;
     }
   }
-  if (!match) {
+  return false;
+}
+
+async function findIdempotencyRecord(config, requestId) {
+  const result = await rest.find(
+    config,
+    auth.master(config),
+    '_Idempotency',
+    { reqId: requestId },
+    { limit: 1 }
+  );
+  if (result && result.results && result.results.length > 0) {
+    return result.results[0];
+  }
+  return null;
+}
+
+async function updateIdempotencyRecord(config, objectId, updates) {
+  return rest.update(
+    config,
+    auth.master(config),
+    '_Idempotency',
+    { objectId },
+    updates
+  );
+}
+
+function createIdempotencyConflictError() {
+  return new Parse.Error(
+    Parse.Error.DUPLICATE_REQUEST,
+    'Request ID has been used for a different request'
+  );
+}
+
+/**
+ * Deduplicates a request to ensure idempotency. Duplicates are determined by the request ID
+ * in the request header. If a request has no request ID, it is executed anyway.
+ * This is the legacy implementation that throws an error on duplicate requests.
+ * @param {*} req The request to evaluate.
+ * @returns Promise<{}>
+ */
+export function promiseEnsureIdempotency(req) {
+  if (!shouldApplyIdempotency(req)) {
     return Promise.resolve();
   }
-  // Try to store request
+  const config = req.config;
+  const requestId = ((req || {}).headers || {})['x-parse-request-id'];
+  const { ttl } = config.idempotencyOptions;
   const expiryDate = new Date(new Date().setSeconds(new Date().getSeconds() + ttl));
   return rest
     .create(config, auth.master(config), '_Idempotency', {
@@ -800,6 +843,119 @@ export function promiseEnsureIdempotency(req) {
       }
       throw e;
     });
+}
+
+/**
+ * Wraps a request handler with idempotency logic.
+ * This implementation:
+ * 1. Stores the first request's execution result
+ * 2. Returns the cached result for duplicate requests with same parameters
+ * 3. Returns a conflict error for duplicate request IDs with different parameters
+ * @param {Function} handler The request handler to wrap
+ * @returns {Function} The wrapped handler
+ */
+export function withIdempotency(handler) {
+  return async function (req) {
+    if (!shouldApplyIdempotency(req)) {
+      return handler(req);
+    }
+
+    const config = req.config;
+    const requestId = ((req || {}).headers || {})['x-parse-request-id'];
+    const { ttl } = config.idempotencyOptions;
+    const expiryDate = new Date(new Date().setSeconds(new Date().getSeconds() + ttl));
+
+    const method = req.method;
+    const path = req.path.replace(/^\/|\/$/, '');
+    const objectId = req.params?.objectId || null;
+    const bodyHash = computeBodyHash(req.body);
+    const appId = config.applicationId;
+
+    const idempotencyRecord = {
+      reqId: requestId,
+      appId,
+      method,
+      path,
+      objectId,
+      bodyHash,
+      status: 'pending',
+      expire: Parse._encode(expiryDate),
+    };
+
+    let recordObjectId = null;
+
+    try {
+      const createResult = await rest.create(
+        config,
+        auth.master(config),
+        '_Idempotency',
+        idempotencyRecord
+      );
+      recordObjectId = createResult.response.objectId;
+    } catch (e) {
+      if (e.code === Parse.Error.DUPLICATE_VALUE) {
+        const existingRecord = await findIdempotencyRecord(config, requestId);
+
+        if (!existingRecord) {
+          throw new Parse.Error(Parse.Error.INTERNAL_SERVER_ERROR, 'Failed to retrieve idempotency record');
+        }
+
+        const paramsMatch =
+          existingRecord.appId === appId &&
+          existingRecord.method === method &&
+          existingRecord.path === path &&
+          existingRecord.objectId === objectId &&
+          existingRecord.bodyHash === bodyHash;
+
+        if (!paramsMatch) {
+          throw createIdempotencyConflictError();
+        }
+
+        if (existingRecord.status === 'completed') {
+          if (existingRecord.response) {
+            return existingRecord.response;
+          }
+        } else if (existingRecord.status === 'failed') {
+          if (existingRecord.error) {
+            const error = new Parse.Error(existingRecord.error.code, existingRecord.error.message);
+            if (existingRecord.error.status) {
+              error.status = existingRecord.error.status;
+            }
+            throw error;
+          }
+        }
+
+        throw new Parse.Error(Parse.Error.DUPLICATE_REQUEST, 'Duplicate request');
+      }
+      throw e;
+    }
+
+    try {
+      const result = await handler(req);
+
+      await updateIdempotencyRecord(config, recordObjectId, {
+        status: 'completed',
+        response: result,
+      });
+
+      return result;
+    } catch (error) {
+      const errorData = {
+        code: error.code || Parse.Error.INTERNAL_SERVER_ERROR,
+        message: error.message || 'Unknown error',
+      };
+      if (error.status) {
+        errorData.status = error.status;
+      }
+
+      await updateIdempotencyRecord(config, recordObjectId, {
+        status: 'failed',
+        error: errorData,
+      });
+
+      throw error;
+    }
+  };
 }
 
 function invalidRequest(req, res) {

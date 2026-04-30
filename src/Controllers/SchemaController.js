@@ -145,6 +145,14 @@ const defaultColumns: { [string]: SchemaFields } = Object.freeze({
   },
   _Idempotency: {
     reqId: { type: 'String' },
+    appId: { type: 'String' },
+    method: { type: 'String' },
+    path: { type: 'String' },
+    objectId: { type: 'String' },
+    bodyHash: { type: 'String' },
+    response: { type: 'Object' },
+    error: { type: 'Object' },
+    status: { type: 'String' },
     expire: { type: 'Date' },
   },
 });

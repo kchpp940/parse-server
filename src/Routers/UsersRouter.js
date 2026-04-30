@@ -14,7 +14,7 @@ import {
   resolveError,
   inflate,
 } from '../triggers';
-import { promiseEnsureIdempotency } from '../middlewares';
+import { promiseEnsureIdempotency, withIdempotency } from '../middlewares';
 import RestWrite from '../RestWrite';
 import { logger } from '../logger';
 import { createSanitizedError } from '../Error';
@@ -815,12 +815,12 @@ export class UsersRouter extends ClassesRouter {
     this.route('GET', '/users/:objectId', req => {
       return this.handleGet(req);
     });
-    this.route('PUT', '/users/:objectId', promiseEnsureIdempotency, req => {
+    this.route('PUT', '/users/:objectId', withIdempotency(req => {
       return this.handleUpdate(req);
-    });
-    this.route('DELETE', '/users/:objectId', req => {
+    }));
+    this.route('DELETE', '/users/:objectId', withIdempotency(req => {
       return this.handleDelete(req);
-    });
+    }));
     this.route('GET', '/login', req => {
       return this.handleLogIn(req);
     });
