@@ -1,5 +1,4 @@
 import ClassesRouter from './ClassesRouter';
-import { withIdempotency } from '../middlewares';
 
 export class RolesRouter extends ClassesRouter {
   className() {
@@ -16,12 +15,12 @@ export class RolesRouter extends ClassesRouter {
     this.route('POST', '/roles', req => {
       return this.handleCreate(req);
     });
-    this.route('PUT', '/roles/:objectId', withIdempotency(req => {
+    this.route('PUT', '/roles/:objectId', req => {
       return this.handleUpdate(req);
-    }));
-    this.route('DELETE', '/roles/:objectId', withIdempotency(req => {
+    });
+    this.route('DELETE', '/roles/:objectId', req => {
       return this.handleDelete(req);
-    }));
+    });
   }
 }
 

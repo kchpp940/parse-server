@@ -2,7 +2,7 @@ import PromiseRouter from '../PromiseRouter';
 import rest from '../rest';
 import _ from 'lodash';
 import Parse from 'parse/node';
-import { promiseEnsureIdempotency, withIdempotency } from '../middlewares';
+import { promiseEnsureIdempotency } from '../middlewares';
 import { createSanitizedError } from '../Error';
 
 const ALLOWED_GET_QUERY_KEYS = [
@@ -244,12 +244,12 @@ export class ClassesRouter extends PromiseRouter {
     this.route('POST', '/classes/:className', promiseEnsureIdempotency, req => {
       return this.handleCreate(req);
     });
-    this.route('PUT', '/classes/:className/:objectId', withIdempotency(req => {
+    this.route('PUT', '/classes/:className/:objectId', promiseEnsureIdempotency, req => {
       return this.handleUpdate(req);
-    }));
-    this.route('DELETE', '/classes/:className/:objectId', withIdempotency(req => {
+    });
+    this.route('DELETE', '/classes/:className/:objectId', req => {
       return this.handleDelete(req);
-    }));
+    });
   }
 }
 
