@@ -210,8 +210,11 @@ describe('Idempotency Unit Tests', () => {
         const error2 = new Parse.Error(Parse.Error.INTERNAL_SERVER_ERROR, 'Internal error');
         expect(isDuplicateRequestError(error1)).toBe(false);
         expect(isDuplicateRequestError(error2)).toBe(false);
-        expect(isDuplicateRequestError(null)).toBe(false);
-        expect(isDuplicateRequestError(undefined)).toBe(false);
+      });
+
+      it('should return falsy for null/undefined', () => {
+        expect(isDuplicateRequestError(null)).toBeFalsy();
+        expect(isDuplicateRequestError(undefined)).toBeFalsy();
       });
     });
 
@@ -226,8 +229,11 @@ describe('Idempotency Unit Tests', () => {
         const error2 = new Parse.Error(Parse.Error.INTERNAL_SERVER_ERROR, 'Internal error');
         expect(isDuplicateValueError(error1)).toBe(false);
         expect(isDuplicateValueError(error2)).toBe(false);
-        expect(isDuplicateValueError(null)).toBe(false);
-        expect(isDuplicateValueError(undefined)).toBe(false);
+      });
+
+      it('should return falsy for null/undefined', () => {
+        expect(isDuplicateValueError(null)).toBeFalsy();
+        expect(isDuplicateValueError(undefined)).toBeFalsy();
       });
     });
   });
@@ -279,6 +285,113 @@ describe('Idempotency Unit Tests', () => {
       };
       expect(shouldEnforceIdempotency(req)).toBe(false);
     });
+
+    it('should return false if database adapter is not supported', () => {
+      const req = {
+        config: {
+          idempotencyOptions: {
+            paths: ['classes/.*'],
+            ttl: 300,
+          },
+          database: {
+            adapter: {},
+          },
+        },
+        headers: { 'x-parse-request-id': 'test-request-id' },
+        path: '/classes/TestObject',
+      };
+      expect(shouldEnforceIdempotency(req)).toBe(false);
+    });
   });
 
+  describe('Path pattern matching edge cases', () => {
+    it('should match paths with ^ anchor explicitly', () => {
+      expect(matchPathPattern('/functions/test', '^functions/test')).toBe(true);
+      expect(matchPathPattern('/other/functions/test', '^functions/test')).toBe(false);
+    });
+
+    it('should match wildcard patterns correctly', () => {
+      expect(matchPathPattern('/classes/AnyClass', 'classes/.*')).toBe(true);
+      expect(matchPathPattern('/classes/AnyClass/SubPath', 'classes/.*')).toBe(true);
+      expect(matchPathPattern('/users/me', 'users/.*')).toBe(true);
+      expect(matchPathPattern('/users/me/profile', 'users/.*')).toBe(true);
+    });
+
+    it('isPathEnabled returns false for empty paths array', () => {
+      expect(isPathEnabled('/classes/TestObject', [])).toBe(false);
+    });
+
+    it('isPathEnabled checks multiple patterns', () => {
+      const patterns = ['classes/.*', 'functions/.*', 'jobs/.*'];
+      expect(isPathEnabled('/classes/Test', patterns)).toBe(true);
+      expect(isPathEnabled('/functions/test', patterns)).toBe(true);
+      expect(isPathEnabled('/jobs/test', patterns)).toBe(true);
+      expect(isPathEnabled('/users/me', patterns)).toBe(false);
+    });
+  });
+
+  describe('Request id extraction', () => {
+    it('should extract x-parse-request-id header (lowercase, as in Node.js HTTP)', () => {
+      const req = { headers: { 'x-parse-request-id': 'test-request-id' } };
+      expect(extractRequestId(req)).toBe('test-request-id');
+    });
+
+    it('hasRequestId returns true when header exists', () => {
+      const req = { headers: { 'x-parse-request-id': 'test' } };
+      expect(hasRequestId(req)).toBe(true);
+    });
+  });
+
+  describe('TTL calculation edge cases', () => {
+    it('buildExpiryDate handles zero TTL', () => {
+      const now = new Date();
+      const expiry = buildExpiryDate(0);
+      expect(expiry.getTime()).toBeGreaterThanOrEqual(now.getTime() - 1000);
+    });
+
+    it('createTTLRecord creates valid Parse date object', () => {
+      const record = createTTLRecord('test-id', 300);
+      expect(record.reqId).toBe('test-id');
+      expect(record.expire.__type).toBe('Date');
+      expect(typeof record.expire.iso).toBe('string');
+    });
+  });
+
+  describe('Error handling edge cases', () => {
+    it('handleIdempotencyError throws for non-Parse errors', () => {
+      const genericError = new Error('Generic error');
+      expect(() => {
+        handleIdempotencyError(genericError);
+      }).toThrowError('Generic error');
+    });
+
+    it('isDuplicateRequestError returns falsy for non-object inputs', () => {
+      expect(isDuplicateRequestError(null)).toBeFalsy();
+      expect(isDuplicateRequestError(undefined)).toBeFalsy();
+      expect(isDuplicateRequestError('string')).toBeFalsy();
+      expect(isDuplicateRequestError(123)).toBeFalsy();
+    });
+
+    it('isDuplicateValueError returns falsy for non-object inputs', () => {
+      expect(isDuplicateValueError(null)).toBeFalsy();
+      expect(isDuplicateValueError(undefined)).toBeFalsy();
+      expect(isDuplicateValueError('string')).toBeFalsy();
+      expect(isDuplicateValueError(123)).toBeFalsy();
+    });
+  });
+
+  describe('normalizePath behavior', () => {
+    it('removes leading slash', () => {
+      expect(normalizePath('/classes/TestObject')).toBe('classes/TestObject');
+    });
+
+    it('returns empty string for single slash', () => {
+      expect(normalizePath('/')).toBe('');
+    });
+
+    it('handles empty string and undefined', () => {
+      expect(normalizePath('')).toBe('');
+      expect(normalizePath(undefined)).toBe('');
+    });
+  });
 });

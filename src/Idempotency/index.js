@@ -23,7 +23,7 @@ export function hasRequestId(req) {
 // ============================================
 
 export function normalizePath(path) {
-  return path ? path.replace(/^\/|\/$/, '') : '';
+  return path ? path.replace(/^\/|\/$/g, '') : '';
 }
 
 export function matchPathPattern(reqPath, pattern) {
