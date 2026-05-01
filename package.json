@@ -113,6 +113,7 @@
     "ci:check": "node ./ci/ciCheck.js",
     "ci:checkNodeEngine": "node ./ci/nodeEngineCheck.js",
     "ci:definitionsCheck": "node ./ci/definitionsCheck.js",
+    "ci:idempotencyCheck": "node ./ci/idempotencyContractCheck.js",
     "definitions": "node ./resources/buildConfigDefinitions.js && prettier --write 'src/Options/*.js'",
     "docs": "jsdoc -c ./jsdoc-conf.json",
     "lint": "eslint --cache ./ --flag unstable_config_lookup_from_file",
